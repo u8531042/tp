@@ -1,0 +1,516 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged,
+  signOut
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  serverTimestamp 
+} from 'firebase/firestore';
+import { 
+  BarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip, 
+  ResponsiveContainer,
+  Cell,
+  LabelList
+} from 'recharts';
+import { 
+  Share2, 
+  Download, 
+  CheckCircle, 
+  Users, 
+  BarChart2, 
+  Smartphone, 
+  Table, 
+  ExternalLink,
+  LogOut,
+  ChevronRight,
+  Circle
+} from 'lucide-react';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Constants ---
+const SHEET_URL = 'https://docs.google.com/spreadsheets/d/1Yi0SsVMcV8XM6OhjZ56iTNn7_AzH3T1gSUvR0xPtpw0/edit?usp=sharing';
+
+// 定義題庫結構
+const QUESTIONS = [
+  {
+    id: 'q1',
+    title: 'Q1. 我使用過以下 AI 工具',
+    subtitle: '(可複選)',
+    type: 'multiple',
+    options: [
+      { id: 'gemini', label: 'Gemini', color: '#4285F4' },
+      { id: 'chatgpt', label: 'ChatGPT', color: '#10A37F' },
+      { id: 'others', label: '其他', color: '#F4B400' },
+      { id: 'none', label: '未使用過', color: '#DB4437' } // 排他選項
+    ]
+  },
+  {
+    id: 'q2',
+    title: 'Q2. 我任教的領域',
+    subtitle: '(可複選)',
+    type: 'multiple',
+    options: [
+      { id: 'chinese', label: '國語文', color: '#E91E63' },
+      { id: 'english', label: '英語文', color: '#9C27B0' },
+      { id: 'math', label: '數學', color: '#3F51B5' },
+      { id: 'nature', label: '自然', color: '#00BCD4' },
+      { id: 'art', label: '藝術', color: '#FF9800' },
+      { id: 'integrated', label: '綜合', color: '#795548' },
+      { id: 'pe', label: '體育', color: '#4CAF50' },
+      { id: 'tech', label: '科技', color: '#607D8B' }
+    ]
+  },
+  {
+    id: 'q3',
+    title: 'Q3. 我目前兼職',
+    subtitle: '(單選)',
+    type: 'single',
+    options: [
+      { id: 'admin', label: '行政', color: '#F44336' },
+      { id: 'homeroom', label: '導師', color: '#2196F3' },
+      { id: 'teacher', label: '專任', color: '#FFC107' }
+    ]
+  }
+];
+
+// --- Main Component ---
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [mode, setMode] = useState('loading'); 
+  const [votes, setVotes] = useState([]);
+
+  // 1. Auth Initialization
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth initialization error:", error);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Mode Management
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlMode = params.get('mode');
+
+    if (urlMode === 'vote') {
+      setMode('voter');
+      localStorage.setItem('app_mode', 'voter');
+    } else {
+      const savedMode = localStorage.getItem('app_mode');
+      if (savedMode) {
+        setMode(savedMode);
+      } else {
+        setMode('landing');
+      }
+    }
+  }, []);
+
+  // 3. Data Subscription
+  useEffect(() => {
+    if (!user) return;
+    // 使用新的 collection 名稱以區隔舊資料，避免欄位衝突
+    const q = collection(db, 'artifacts', appId, 'public', 'data', 'ai_survey_v2_votes');
+
+    const unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
+      const voteData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+      voteData.sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+      setVotes(voteData);
+    }, (error) => console.error("Firestore Error:", error));
+
+    return () => unsubscribeSnapshot();
+  }, [user]);
+
+  const switchMode = (newMode) => {
+    setMode(newMode);
+    localStorage.setItem('app_mode', newMode);
+    if (newMode !== 'voter') {
+      const url = new URL(window.location);
+      url.searchParams.delete('mode');
+      window.history.pushState({}, '', url);
+    }
+  };
+
+  if (!user || mode === 'loading') {
+    return (
+      <div className="flex items-center justify-center h-screen bg-gray-50 text-gray-600">
+        <div className="animate-pulse flex flex-col items-center">
+          <div className="h-8 w-8 bg-blue-500 rounded-full mb-4 animate-bounce"></div>
+          <span className="font-medium">系統載入中...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans text-gray-800">
+      {mode === 'landing' && <LandingView switchMode={switchMode} />}
+      {mode === 'presenter' && <PresenterView votes={votes} switchMode={switchMode} />}
+      {mode === 'voter' && <VoterView user={user} switchMode={switchMode} />}
+    </div>
+  );
+}
+
+// --- Landing View ---
+function LandingView({ switchMode }) {
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center p-4 animate-fade-in bg-gradient-to-br from-blue-50 to-indigo-50">
+      <div className="text-center mb-10">
+        <div className="bg-white p-4 rounded-full shadow-md inline-block mb-4">
+          <BarChart2 className="w-12 h-12 text-blue-600" />
+        </div>
+        <h1 className="text-3xl font-bold text-gray-800 mb-2">AI 教學調查系統</h1>
+        <p className="text-gray-500">請選擇您的身份以繼續</p>
+      </div>
+      
+      <div className="grid md:grid-cols-2 gap-6 w-full max-w-2xl">
+        <button 
+          onClick={() => switchMode('presenter')}
+          className="group flex flex-col items-center p-8 bg-white border-2 border-blue-100 hover:border-blue-500 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300"
+        >
+          <div className="bg-blue-100 p-4 rounded-full mb-4 group-hover:bg-blue-500 transition-colors">
+            <BarChart2 className="w-8 h-8 text-blue-600 group-hover:text-white" />
+          </div>
+          <h3 className="text-xl font-bold text-gray-800 mb-2">演講者模式</h3>
+          <p className="text-gray-500 text-sm text-center">即時統計圖表 (3題)</p>
+        </button>
+
+        <button 
+          onClick={() => switchMode('voter')}
+          className="group flex flex-col items-center p-8 bg-white border-2 border-green-100 hover:border-green-500 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300"
+        >
+          <div className="bg-green-100 p-4 rounded-full mb-4 group-hover:bg-green-500 transition-colors">
+            <Smartphone className="w-8 h-8 text-green-600 group-hover:text-white" />
+          </div>
+          <h3 className="text-xl font-bold text-gray-800 mb-2">聽眾投票模式</h3>
+          <p className="text-gray-500 text-sm text-center">手機填寫問卷</p>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- Presenter View ---
+function PresenterView({ votes, switchMode }) {
+  const [activeTab, setActiveTab] = useState('q1');
+  const currentUrl = typeof window !== 'undefined' ? window.location.href.split('?')[0] : '';
+  const voteUrl = `${currentUrl}?mode=vote`;
+  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=10&data=${encodeURIComponent(voteUrl)}`;
+
+  // Calculate chart data based on active tab
+  const chartData = useMemo(() => {
+    const currentQuestion = QUESTIONS.find(q => q.id === activeTab);
+    if (!currentQuestion) return [];
+
+    const counts = {};
+    // Initialize counts
+    currentQuestion.options.forEach(opt => counts[opt.id] = 0);
+
+    votes.forEach(vote => {
+      const answer = vote[activeTab]; // get q1, q2, or q3 data
+      if (Array.isArray(answer)) {
+        answer.forEach(val => { if (counts[val] !== undefined) counts[val]++; });
+      } else if (typeof answer === 'string') {
+        if (counts[answer] !== undefined) counts[answer]++;
+      }
+    });
+
+    return currentQuestion.options.map(opt => ({
+      name: opt.label,
+      count: counts[opt.id],
+      fill: opt.color
+    }));
+  }, [votes, activeTab]);
+
+  const exportToCSV = () => {
+    const header = ['時間', 'Q1.使用經驗', 'Q2.任教領域', 'Q3.兼職身分'];
+    
+    const rows = votes.map(vote => {
+      const time = vote.timestamp ? new Date(vote.timestamp.seconds * 1000).toLocaleString() : 'N/A';
+      
+      // Helper to translate IDs to Labels
+      const getLabel = (qId, val) => {
+        const q = QUESTIONS.find(q => q.id === qId);
+        const opt = q?.options.find(o => o.id === val);
+        return opt ? opt.label : val;
+      };
+
+      const q1Ans = Array.isArray(vote.q1) ? vote.q1.map(v => getLabel('q1', v)).join('; ') : '';
+      const q2Ans = Array.isArray(vote.q2) ? vote.q2.map(v => getLabel('q2', v)).join('; ') : '';
+      const q3Ans = getLabel('q3', vote.q3) || '';
+
+      return `"${time}","${q1Ans}","${q2Ans}","${q3Ans}"`;
+    });
+
+    const csvContent = "data:text/csv;charset=utf-8,\uFEFF" + [header.join(','), ...rows].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", "ai_survey_v2_result.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col">
+      <header className="bg-white border-b border-gray-200 sticky top-0 z-10 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center">
+          <div className="flex items-center gap-3">
+            <div className="bg-blue-600 text-white p-2 rounded-lg">
+              <BarChart2 className="w-5 h-5" />
+            </div>
+            <h1 className="font-bold text-gray-800 text-lg">演講者儀表板</h1>
+          </div>
+          <button onClick={() => switchMode('landing')} className="text-gray-400 hover:text-gray-600 flex items-center gap-1 text-sm">
+            <LogOut className="w-4 h-4" /> 離開
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl mx-auto w-full p-4 lg:p-6 grid lg:grid-cols-12 gap-6">
+        {/* Sidebar */}
+        <div className="lg:col-span-3 space-y-4">
+          <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 text-center">
+             <div className="bg-white p-2 rounded-lg border-2 border-dashed border-gray-200 inline-block mb-2">
+              <img src={qrCodeUrl} alt="QR Code" className="w-32 h-32 object-contain" />
+            </div>
+            <p className="text-xs text-gray-400 break-all">{voteUrl}</p>
+          </div>
+          
+          <div className="bg-indigo-600 text-white p-5 rounded-xl shadow-md">
+            <p className="text-indigo-200 text-sm mb-1">已填寫人數</p>
+            <div className="text-4xl font-bold flex items-center gap-2">
+              {votes.length} <Users className="w-6 h-6 opacity-50" />
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-xl border border-gray-100 space-y-2">
+             <button onClick={exportToCSV} className="w-full py-2 px-3 flex items-center gap-2 bg-green-50 text-green-700 rounded-lg hover:bg-green-100 transition text-sm font-medium">
+                <Download className="w-4 h-4" /> 下載結果 (CSV)
+             </button>
+             <a href={SHEET_URL} target="_blank" rel="noopener noreferrer" className="w-full py-2 px-3 flex items-center gap-2 bg-gray-50 text-gray-700 rounded-lg hover:bg-gray-100 transition text-sm font-medium">
+                <Table className="w-4 h-4" /> 開啟 Google 試算表
+             </a>
+          </div>
+        </div>
+
+        {/* Chart Area */}
+        <div className="lg:col-span-9 bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col">
+          {/* Tab Switcher */}
+          <div className="flex flex-wrap gap-2 mb-6 border-b border-gray-100 pb-4">
+            {QUESTIONS.map(q => (
+              <button
+                key={q.id}
+                onClick={() => setActiveTab(q.id)}
+                className={`px-4 py-2 rounded-full text-sm font-bold transition-all
+                  ${activeTab === q.id 
+                    ? 'bg-blue-600 text-white shadow-md' 
+                    : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
+              >
+                {q.title.split('.')[0]} {/* 只顯示 Q1, Q2, Q3 */}
+              </button>
+            ))}
+          </div>
+
+          <h2 className="text-xl font-bold text-gray-800 mb-2">
+            {QUESTIONS.find(q => q.id === activeTab)?.title}
+          </h2>
+          <p className="text-gray-400 text-sm mb-6">即時統計圖表</p>
+
+          <div className="flex-1 min-h-[400px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={chartData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" />
+                <XAxis dataKey="name" tick={{fill: '#6b7280', fontSize: 13}} axisLine={false} tickLine={false} interval={0} />
+                <YAxis axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip cursor={{fill: '#f3f4f6'}} contentStyle={{borderRadius: '12px', border: 'none'}} />
+                <Bar dataKey="count" radius={[6, 6, 0, 0]} animationDuration={500}>
+                  {chartData.map((entry, index) => (
+                    <Cell key={`cell-${index}`} fill={entry.fill} />
+                  ))}
+                  <LabelList dataKey="count" position="top" fill="#6b7280" fontSize={14} fontWeight="bold" />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// --- Voter View ---
+function VoterView({ user, switchMode }) {
+  const [answers, setAnswers] = useState({ q1: [], q2: [], q3: '' });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [hasVoted, setHasVoted] = useState(false);
+
+  const handleOptionChange = (qId, type, optId) => {
+    setAnswers(prev => {
+      const current = prev[qId];
+      
+      if (type === 'multiple') {
+        // 排他邏輯 (針對 Q1 的 'none')
+        if (qId === 'q1') {
+          if (optId === 'none') {
+            return { ...prev, [qId]: current.includes('none') ? [] : ['none'] };
+          } else {
+            // 如果選其他選項，要移除 'none'
+            let newArr = current.filter(x => x !== 'none');
+            if (newArr.includes(optId)) {
+              newArr = newArr.filter(x => x !== optId);
+            } else {
+              newArr.push(optId);
+            }
+            return { ...prev, [qId]: newArr };
+          }
+        }
+        
+        // 一般複選邏輯
+        let newArr = [...current];
+        if (newArr.includes(optId)) {
+          newArr = newArr.filter(x => x !== optId);
+        } else {
+          newArr.push(optId);
+        }
+        return { ...prev, [qId]: newArr };
+
+      } else {
+        // 單選邏輯
+        return { ...prev, [qId]: optId };
+      }
+    });
+  };
+
+  const isFormValid = () => {
+    // 檢查是否每題都填了
+    return answers.q1.length > 0 && answers.q2.length > 0 && answers.q3 !== '';
+  };
+
+  const submitVote = async () => {
+    if (!isFormValid()) return;
+    setIsSubmitting(true);
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'ai_survey_v2_votes'), {
+        userId: user.uid,
+        ...answers,
+        timestamp: serverTimestamp()
+      });
+      setHasVoted(true);
+    } catch (e) {
+      console.error("Error voting:", e);
+      alert("傳送失敗，請重試");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  if (hasVoted) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center p-6 text-center animate-fade-in">
+        <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mb-6">
+          <CheckCircle className="w-10 h-10 text-green-600" />
+        </div>
+        <h2 className="text-2xl font-bold text-gray-800 mb-2">傳送成功！</h2>
+        <p className="text-gray-500 mb-8">感謝您的填答</p>
+        <button onClick={() => { setHasVoted(false); setAnswers({q1: [], q2: [], q3: ''}); }} className="text-blue-600 underline">
+          重新填寫 (測試用)
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col">
+      <div className="bg-white px-6 py-4 shadow-sm sticky top-0 z-10 border-b border-gray-200">
+        <h1 className="text-lg font-bold text-gray-800">問卷填寫</h1>
+      </div>
+
+      <div className="flex-1 p-4 max-w-lg mx-auto w-full space-y-6 pb-24">
+        {QUESTIONS.map((q, index) => (
+          <div key={q.id} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+            <div className="mb-4">
+              <h3 className="font-bold text-lg text-gray-800">{q.title}</h3>
+              <p className="text-sm text-gray-400">{q.subtitle}</p>
+            </div>
+            
+            <div className="space-y-3">
+              {q.options.map((opt) => {
+                const isSelected = q.type === 'multiple' 
+                  ? answers[q.id].includes(opt.id)
+                  : answers[q.id] === opt.id;
+
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => handleOptionChange(q.id, q.type, opt.id)}
+                    className={`w-full text-left p-3 rounded-xl border-2 transition-all flex items-center justify-between
+                      ${isSelected 
+                        ? 'border-blue-500 bg-blue-50' 
+                        : 'border-gray-100 bg-white hover:border-blue-200'}`}
+                  >
+                    <span className={`font-medium ${isSelected ? 'text-blue-700' : 'text-gray-600'}`}>
+                      {opt.label}
+                    </span>
+                    <div className={`w-5 h-5 rounded-full border flex items-center justify-center
+                      ${isSelected ? 'bg-blue-500 border-blue-500' : 'border-gray-300 bg-white'}`}>
+                      {isSelected && <div className="w-2 h-2 bg-white rounded-full" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-white p-4 border-t border-gray-100 sticky bottom-0 z-10">
+        <button
+          onClick={submitVote}
+          disabled={!isFormValid() || isSubmitting}
+          className={`w-full py-4 rounded-xl font-bold text-lg shadow-lg transition-all
+            ${!isFormValid()
+              ? 'bg-gray-200 text-gray-400 cursor-not-allowed' 
+              : 'bg-blue-600 hover:bg-blue-700 text-white active:scale-95'}`}
+        >
+          {isSubmitting ? '傳送中...' : '確認送出'}
+        </button>
+        {!isFormValid() && (
+          <p className="text-center text-xs text-red-400 mt-2">請完成所有題目</p>
+        )}
+      </div>
+    </div>
+  );
+}
